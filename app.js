@@ -19,6 +19,11 @@ const DISTANCE_OPTS = [
   { v: 'mix', label: 'Mélangé' },
 ];
 
+const ROLE_MODE_OPTS = [
+  { v: 'known', label: 'Connu' },
+  { v: 'surprise', label: 'Surprise' },
+];
+
 const ROLE_LABEL = { civil: 'Civil', undercover: 'Undercover', white: 'Mr. White' };
 
 function decodeWords() {
@@ -48,6 +53,7 @@ const DEFAULT_SETTINGS = {
   rarity: '1',
   distance: '2',
   timer: 120,
+  roleMode: 'known',
   autoRoles: true,
   undercover: 1,
   white: 0,
@@ -157,6 +163,21 @@ function currentRoles() {
   return { undercover: settings.undercover, white: settings.white };
 }
 
+// Mode surprise : le nombre habituel de méchants ou un de moins (au moins un), avec ou sans Mr. White
+function surpriseTotals(n) {
+  const base = defaultRoles(n);
+  const max = base.undercover + base.white;
+  return { min: Math.max(1, max - 1), max };
+}
+function surpriseRoles(n) {
+  const { min, max } = surpriseTotals(n);
+  const total = Math.random() < 0.6 ? max : min;
+  if (total < 2) return { undercover: total, white: 0 };
+  const hasWhite = Math.random() < (total >= 3 ? 2 / 3 : 1 / 2);
+  const white = hasWhite ? Math.max(1, defaultRoles(n).white) : 0;
+  return { undercover: total - white, white };
+}
+
 function rolesError(n, uc, w) {
   if (n < 3) return 'Il faut au moins 3 joueurs.';
   const civ = n - uc - w;
@@ -231,7 +252,7 @@ function pickPair() {
 
 function startGame() {
   const names = settings.players;
-  const { undercover, white } = currentRoles();
+  const { undercover, white } = settings.roleMode === 'surprise' ? surpriseRoles(names.length) : currentRoles();
   const roles = [];
   for (let i = 0; i < undercover; i++) roles.push('undercover');
   for (let i = 0; i < white; i++) roles.push('white');
@@ -370,7 +391,9 @@ const PEEK_BTN = '<button class="link-btn" id="peek">Revoir mon mot</button>';
 
 function renderSetup() {
   const n = settings.players.length;
-  const roles = currentRoles();
+  const surprise = settings.roleMode === 'surprise';
+  const roles = surprise ? defaultRoles(n) : currentRoles();
+  const totals = surpriseTotals(n);
   const civ = n - roles.undercover - roles.white;
   const err = rolesError(n, roles.undercover, roles.white);
   const dupNames = new Set(settings.players.map(p => p.toLowerCase())).size !== n;
@@ -401,28 +424,31 @@ function renderSetup() {
     </section>
 
     <section class="card">
-      <h3>Rôles ${settings.autoRoles ? '<span class="muted" style="text-transform:none;letter-spacing:0">(auto)</span>' : ''}</h3>
+      <h3>Rôles ${settings.autoRoles && !surprise ? '<span class="muted" style="text-transform:none;letter-spacing:0">(auto)</span>' : ''}</h3>
+      <p class="seg-label">Nombre de méchants</p>
+      ${seg(ROLE_MODE_OPTS, settings.roleMode, 'roleMode')}
       <div class="stepper-row">
         <span><span class="dot civil"></span>Civils</span>
-        <div class="stepper"><span class="val">${n >= 3 ? Math.max(civ, 0) : '–'}</span></div>
+        <div class="stepper"><span class="val">${surprise ? '?' : n >= 3 ? Math.max(civ, 0) : '–'}</span></div>
       </div>
       <div class="stepper-row">
         <span><span class="dot undercover"></span>Undercover</span>
         <div class="stepper">
-          <button class="icon-btn" data-role="undercover" data-d="-1">−</button>
+          ${surprise ? '<span class="val">?</span>' : `<button class="icon-btn" data-role="undercover" data-d="-1">−</button>
           <span class="val">${roles.undercover}</span>
-          <button class="icon-btn" data-role="undercover" data-d="1">+</button>
+          <button class="icon-btn" data-role="undercover" data-d="1">+</button>`}
         </div>
       </div>
       <div class="stepper-row">
         <span><span class="dot white"></span>Mr. White</span>
         <div class="stepper">
-          <button class="icon-btn" data-role="white" data-d="-1">−</button>
+          ${surprise ? '<span class="val">?</span>' : `<button class="icon-btn" data-role="white" data-d="-1">−</button>
           <span class="val">${roles.white}</span>
-          <button class="icon-btn" data-role="white" data-d="1">+</button>
+          <button class="icon-btn" data-role="white" data-d="1">+</button>`}
         </div>
       </div>
-      ${!settings.autoRoles ? '<button class="link-btn" id="auto-roles">Revenir à la répartition automatique</button>' : ''}
+      ${surprise && n >= 3 ? `<p class="hint">À ${n} joueurs : ${totals.min === totals.max ? '1 méchant' : `${totals.min} ou ${totals.max} méchants, avec ou sans Mr. White`}. La répartition est révélée à la fin.</p>` : ''}
+      ${!settings.autoRoles && !surprise ? '<button class="link-btn" id="auto-roles">Revenir à la répartition automatique</button>' : ''}
       ${err && n >= 3 ? `<p class="error">${err}</p>` : ''}
     </section>
 
