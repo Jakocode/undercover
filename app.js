@@ -308,6 +308,7 @@ function endGame(winner) {
 
 function quitGame() {
   stopTimer();
+  ui.peek = null;
   game = null;
   saveGame();
   keepAwake(false);
@@ -323,10 +324,21 @@ function render() {
   ui.cleanup && ui.cleanup();
   ui.cleanup = null;
   // On ne remonte en haut que quand on change d'écran (pas quand on modifie un réglage)
-  const screen = game ? game.phase + ':' + game.distIndex + ':' + game.round : 'setup';
+  const peek = game && ui.peek;
+  const screen = game
+    ? game.phase + ':' + game.distIndex + ':' + game.round + (peek ? ':' + peek.step : '')
+    : 'setup';
   if (screen !== ui.lastScreen) window.scrollTo(0, 0);
   ui.lastScreen = screen;
   if (!game) return renderSetup();
+  if (peek) return renderPeek();
+  // Timer suspendu pendant qu'un joueur revoyait son mot (y compris si l'app a été rechargée entre-temps)
+  if (game.peekPaused) {
+    game.peekPaused = false;
+    game.timerEnd = Date.now() + game.timerRemaining * 1000;
+    game.timerRemaining = null;
+    saveGame();
+  }
   switch (game.phase) {
     case 'dist-pass': return renderDistPass();
     case 'dist-reveal': return renderDistReveal();
@@ -349,7 +361,10 @@ function gameTopbar(title) {
 function bindQuit() {
   const q = document.getElementById('quit');
   if (q) q.onclick = () => confirmModal('Quitter la partie en cours ?', 'Quitter', quitGame);
+  const pk = document.getElementById('peek');
+  if (pk) pk.onclick = openPeek;
 }
+const PEEK_BTN = '<button class="link-btn" id="peek">Revoir mon mot</button>';
 
 /* ---------- Écran de réglages ---------- */
 
@@ -502,7 +517,15 @@ function renderDistPass() {
 }
 
 function renderDistReveal() {
-  const p = game.players[game.distIndex];
+  renderSecret(game.players[game.distIndex], 'J’ai vu, passer au suivant', () => {
+    game.distIndex++;
+    game.phase = game.distIndex >= game.players.length ? 'dist-done' : 'dist-pass';
+    saveGame(); render();
+  });
+}
+
+// Écran « maintenir appuyé pour voir », commun à la distribution et à « Revoir mon mot »
+function renderSecret(p, seenLabel, onSeen) {
   const secret = p.role === 'white'
     ? `<div><div class="mrwhite">Tu es Mr. White</div>
          <p class="muted" style="margin-top:12px">Tu n’as pas de mot. Écoute les autres et bluffe&nbsp;!</p></div>`
@@ -514,7 +537,7 @@ function renderDistReveal() {
   $app.innerHTML = `
     ${gameTopbar(p.name)}
     <div class="reveal-zone" id="zone">${hidden}</div>
-    <button class="btn" id="seen" disabled>J’ai vu, passer au suivant</button>
+    <button class="btn" id="seen" disabled>${seenLabel}</button>
   `;
   bindQuit();
 
@@ -536,11 +559,54 @@ function renderDistReveal() {
   document.addEventListener('visibilitychange', onHidden);
   ui.cleanup = () => document.removeEventListener('visibilitychange', onHidden);
 
-  seen.onclick = () => {
-    game.distIndex++;
-    game.phase = game.distIndex >= game.players.length ? 'dist-done' : 'dist-pass';
-    saveGame(); render();
-  };
+  seen.onclick = onSeen;
+}
+
+/* ---------- Revoir son mot en cours de partie ---------- */
+
+function openPeek() {
+  if (game.phase === 'timer' && game.timerRemaining === null) {
+    const left = (game.timerEnd - Date.now()) / 1000;
+    if (left > 0) { game.timerRemaining = left; game.peekPaused = true; saveGame(); }
+  }
+  ui.peek = { step: 'pick', idx: null };
+  render();
+}
+function closePeek() { ui.peek = null; render(); }
+
+function renderPeek() {
+  const { step, idx } = ui.peek;
+  if (step === 'reveal') return renderSecret(game.players[idx], 'J’ai vu, revenir à la partie', closePeek);
+
+  if (step === 'pass') {
+    const name = esc(game.players[idx].name);
+    $app.innerHTML = `
+      ${gameTopbar('Revoir mon mot')}
+      <div class="pass-screen">
+        <p class="muted">Passe le téléphone à</p>
+        <div class="big-name">${name}</div>
+        <p class="muted">Vérifie que personne d’autre ne regarde l’écran.</p>
+      </div>
+      <button class="btn" id="me">Je suis ${name}</button>
+      <button class="btn secondary" id="peek-cancel">Annuler</button>
+    `;
+    document.getElementById('me').onclick = () => { ui.peek.step = 'reveal'; render(); };
+  } else {
+    $app.innerHTML = `
+      ${gameTopbar('Revoir mon mot')}
+      <h2>Qui veut revoir son mot ?</h2>
+      <div class="vote-list">
+        ${game.players.map((p, i) => p.alive ? `<button data-p="${i}">${esc(p.name)}</button>` : '').join('')}
+      </div>
+      <div class="grow"></div>
+      <button class="btn secondary" id="peek-cancel">Annuler</button>
+    `;
+    $app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+      ui.peek = { step: 'pass', idx: +b.dataset.p }; render();
+    });
+  }
+  bindQuit();
+  document.getElementById('peek-cancel').onclick = closePeek;
 }
 
 function renderDistDone() {
@@ -549,9 +615,10 @@ function renderDistDone() {
     <div class="pass-screen">
       <div style="font-size:3.5rem">🤫</div>
       <h2>Tout le monde a vu son mot</h2>
-      <p class="muted">Posez le téléphone au centre de la table. Les mots ne pourront plus être revus.</p>
+      <p class="muted">Posez le téléphone au centre de la table. En cas d’oubli, chacun pourra revoir son mot pendant la partie.</p>
     </div>
     <button class="btn" id="go">Commencer la partie</button>
+    ${PEEK_BTN}
   `;
   bindQuit();
   document.getElementById('go').onclick = newRound;
@@ -580,6 +647,7 @@ function renderRound() {
     ${eliminatedChips()}
     <div class="grow"></div>
     <button class="btn" id="discuss">${settings.timer ? 'Lancer la discussion (' + fmtTime(settings.timer) + ')' : 'Passer au vote'}</button>
+    ${PEEK_BTN}
   `;
   bindQuit();
   document.getElementById('discuss').onclick = () => {
@@ -619,6 +687,7 @@ function renderTimer() {
       </div>
     </div>
     <button class="btn" id="tovote">Passer au vote</button>
+    ${PEEK_BTN}
   `;
   bindQuit();
 
@@ -691,6 +760,7 @@ function renderVote() {
       ${sel !== undefined && sel !== null ? 'Éliminer ' + esc(game.players[sel].name) : 'Éliminer'}
     </button>
     <button class="btn secondary" id="tie">Égalité entre plusieurs joueurs</button>
+    ${PEEK_BTN}
   `;
   bindQuit();
   $app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
@@ -720,6 +790,7 @@ function renderTie() {
       <div class="grow"></div>
       <button class="btn" id="revote" ${t.players.length < 2 ? 'disabled' : ''}>Revoter entre ces joueurs</button>
       <button class="btn secondary" id="back">Retour</button>
+      ${PEEK_BTN}
     `;
     bindQuit();
     $app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
@@ -747,6 +818,7 @@ function renderTie() {
       ${sel !== undefined && sel !== null ? 'Éliminer ' + esc(game.players[sel].name) : 'Éliminer'}
     </button>
     <button class="btn secondary" id="random">Encore égalité : tirage au sort</button>
+    ${PEEK_BTN}
   `;
   bindQuit();
   $app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
@@ -911,6 +983,7 @@ function showRules() {
         <li>Discussion, limitée par le timer.</li>
         <li>Vote à main levée : le plus voté est éliminé et son rôle est révélé (pas son mot).</li>
         <li>En cas d’égalité, on revote entre les ex-æquo. S’il y a encore égalité, un tirage au sort départage.</li>
+        <li>Un joueur encore en jeu peut revoir son mot à tout moment avec « Revoir mon mot ». Le timer s’arrête pendant ce temps.</li>
         <li>Si Mr. White est éliminé, il peut deviner le mot des Civils. S’il trouve, il gagne seul.</li>
       </ul>
       <h4>Victoire</h4>
