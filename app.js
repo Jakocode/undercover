@@ -163,18 +163,31 @@ function currentRoles() {
   return { undercover: settings.undercover, white: settings.white };
 }
 
-// Mode surprise : le nombre habituel de méchants ou un de moins (au moins un), avec ou sans Mr. White
-function surpriseTotals(n) {
-  const base = defaultRoles(n);
-  const max = base.undercover + base.white;
-  return { min: Math.max(1, max - 1), max };
+// Mode surprise : nombre de méchants tiré sur une cloche centrée juste sous le nombre habituel,
+// toujours au moins un, et toujours moins que de Civils.
+function surpriseMax(n) { return Math.max(1, Math.floor((n - 1) / 2)); }
+
+// Chances d'avoir 0, 1, 2 ou 3 Mr. White selon le nombre de méchants (dernière ligne : 4 et plus)
+const WHITE_WEIGHTS = [
+  [85, 15],
+  [45, 48, 7],
+  [30, 55, 13, 2],
+  [25, 50, 20, 5],
+];
+
+function weightedIndex(w) {
+  let t = Math.random() * w.reduce((a, b) => a + b, 0);
+  let i = 0;
+  while (i < w.length - 1 && (t -= w[i]) >= 0) i++;
+  return i;
 }
 function surpriseRoles(n) {
-  const { min, max } = surpriseTotals(n);
-  const total = Math.random() < 0.6 ? max : min;
-  if (total < 2) return { undercover: total, white: 0 };
-  const hasWhite = Math.random() < (total >= 3 ? 2 / 3 : 1 / 2);
-  const white = hasWhite ? Math.max(1, defaultRoles(n).white) : 0;
+  const base = defaultRoles(n);
+  const center = base.undercover + base.white - 0.5, sigma = 0.7;
+  const bell = Array.from({ length: surpriseMax(n) }, (_, i) =>
+    Math.exp(-((i + 1 - center) ** 2) / (2 * sigma * sigma)));
+  const total = 1 + weightedIndex(bell);
+  const white = weightedIndex(WHITE_WEIGHTS[Math.min(total, WHITE_WEIGHTS.length) - 1]);
   return { undercover: total - white, white };
 }
 
@@ -393,7 +406,7 @@ function renderSetup() {
   const n = settings.players.length;
   const surprise = settings.roleMode === 'surprise';
   const roles = surprise ? defaultRoles(n) : currentRoles();
-  const totals = surpriseTotals(n);
+  const maxInf = surpriseMax(n);
   const civ = n - roles.undercover - roles.white;
   const err = rolesError(n, roles.undercover, roles.white);
   const dupNames = new Set(settings.players.map(p => p.toLowerCase())).size !== n;
@@ -447,7 +460,7 @@ function renderSetup() {
           <button class="icon-btn" data-role="white" data-d="1">+</button>`}
         </div>
       </div>
-      ${surprise && n >= 3 ? `<p class="hint">À ${n} joueurs : ${totals.min === totals.max ? '1 méchant' : `${totals.min} ou ${totals.max} méchants, avec ou sans Mr. White`}. La répartition est révélée à la fin.</p>` : ''}
+      ${surprise && n >= 3 ? `<p class="hint">À ${n} joueurs : ${maxInf === 1 ? '1 méchant, Undercover ou Mr. White' : `de 1 à ${maxInf} méchants, parfois plusieurs Mr. White`}. La répartition est révélée à la fin.</p>` : ''}
       ${!settings.autoRoles && !surprise ? '<button class="link-btn" id="auto-roles">Revenir à la répartition automatique</button>' : ''}
       ${err && n >= 3 ? `<p class="error">${err}</p>` : ''}
     </section>
